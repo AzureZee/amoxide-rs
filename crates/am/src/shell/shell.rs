@@ -31,7 +31,7 @@ pub enum Shells {
     // Elvish,
     Fish,
     // Ksh,
-    // Nushell,
+    Nushell,
     // Posix,
     Powershell,
     // Xonsh,
@@ -63,6 +63,7 @@ impl Shells {
             Shells::Bash => Box::new(super::bash::Bash::new(external_functions, external_aliases)),
             Shells::Brush => Box::from(super::brush::Brush),
             Shells::Powershell => Box::from(super::powershell::PowerShell),
+            Shells::Nushell => Box::from(super::nushell::Nushell),
         }
     }
 }
@@ -75,7 +76,7 @@ impl Display for Shells {
             // Shells::Elvish => write!(f, "elvish"),
             Shells::Fish => write!(f, "fish"),
             // Shells::Ksh => write!(f, "ksh"),
-            // Shells::Nushell => write!(f, "nushell"),
+            Shells::Nushell => write!(f, "nushell"),
             // Shells::Posix => write!(f, "posix"),
             Shells::Powershell => write!(f, "powershell"),
             // Shells::Xonsh => write!(f, "xonsh"),

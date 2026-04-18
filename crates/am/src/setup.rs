@@ -2,6 +2,7 @@ use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
 use crate::prompt::{ask_user, Answer};
+use crate::shell::nushell::nushell_config;
 use crate::shell::Shells;
 
 /// Ask PowerShell for its $PROFILE path by shelling out.
@@ -54,6 +55,9 @@ fn shell_config(shell: &Shells) -> (PathBuf, &'static str) {
                 "(am init powershell) -join \"`n\" | Invoke-Expression",
             )
         }
+        Shells::Nushell => {
+            unreachable!()
+        }
     }
 }
 
@@ -64,6 +68,7 @@ fn reload_hint(shell: &Shells, profile_path: &std::path::Path) -> String {
         Shells::Bash | Shells::Brush => format!("Run: source {path}"),
         Shells::Fish => format!("Run: source {path}"),
         Shells::Zsh => format!("Run: source {path}"),
+        Shells::Nushell => format!("Run: source {path}"),
         Shells::Powershell => format!(
             "Reload your profile:\n\n  . \"{path}\"\n\n\
             If you get a \"running scripts is disabled\" error, run this first:\n\n  \
@@ -74,13 +79,14 @@ fn reload_hint(shell: &Shells, profile_path: &std::path::Path) -> String {
 
 /// Run the interactive setup for the given shell.
 pub fn run_setup(shell: &Shells) -> anyhow::Result<()> {
-    let (profile_path, init_line) = shell_config(shell);
-    run_setup_inner(
-        shell,
-        &profile_path,
-        init_line,
-        &mut std::io::stdin().lock(),
-    )
+    let reader = &mut std::io::stdin().lock();
+    if shell == &Shells::Nushell {
+        let (env, config) = nushell_config();
+        run_setup_nushell(shell, env, config, reader)
+    } else {
+        let (profile_path, init_line) = shell_config(shell);
+        run_setup_inner(shell, &profile_path, init_line, reader)
+    }
 }
 
 /// Core setup logic, testable with custom path and reader.
@@ -146,6 +152,91 @@ fn run_setup_inner(
 
     eprintln!("\n\u{2713} Added to {}", profile_path.display());
     eprintln!("  {}", reload_hint(shell, profile_path));
+
+    Ok(())
+}
+
+fn run_setup_nushell(
+    shell: &Shells,
+    env: crate::shell::nushell::NuEnvPath,
+    config: crate::shell::nushell::NuConfigPath,
+    reader: &mut dyn BufRead,
+) -> anyhow::Result<()> {
+    let init_env = "am init nushell | save -f $\"($nu.cache-dir)/amoxide.nu\"";
+    let init_config = "source $\"($nu.cache-dir)/amoxide.nu\"";
+    eprintln!("Detected shell: {shell}");
+    eprintln!("Profile path:\n{}\n{}", env.display(), config.display());
+
+    // Check if file exists
+    let file_exists = config.exists() && env.exists();
+    let already_configured = if file_exists {
+        let env_content = std::fs::read_to_string(&env)?;
+        let config_content = std::fs::read_to_string(&config)?;
+        env_content.contains(init_env) && config_content.contains(init_config)
+    } else {
+        false
+    };
+
+    if already_configured {
+        eprintln!("\u{2713} amoxide is already configured in your shell profile.");
+        return Ok(());
+    }
+
+    if !file_exists {
+        eprintln!("Profile file does not exist.");
+        if ask_user("Create it?", Answer::Yes, false, reader)? != Answer::Yes {
+            eprintln!("Cancelled.");
+            return Ok(());
+        }
+        // Create parent directories
+        if let Some(parent) = config.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+
+    eprintln!("The following line will be added to {}:\n", env.display());
+    eprintln!("  {init_env}\n");
+
+    eprintln!(
+        "The following line will be added to {}:\n",
+        config.display()
+    );
+    eprintln!("  {init_config}\n");
+
+    if ask_user("Add it now?", Answer::Yes, false, reader)? != Answer::Yes {
+        eprintln!("Cancelled.");
+        return Ok(());
+    }
+
+    // Append init line
+    let mut open_options = std::fs::OpenOptions::new();
+    let mut config_file = open_options.create(true).append(true).open(&config)?;
+    let mut env_file = open_options.create(true).append(true).open(&env)?;
+
+    // Add a newline before our line if the file isn't empty and doesn't end with one
+    if file_exists {
+        let env_content = std::fs::read_to_string(&env)?;
+        let config_content = std::fs::read_to_string(&config)?;
+        if !env_content.is_empty() && !env_content.ends_with('\n') {
+            writeln!(env_file)?;
+        }
+        if !config_content.is_empty() && !config_content.ends_with('\n') {
+            writeln!(config_file)?;
+        }
+    }
+    writeln!(env_file, "{init_env}")?;
+    writeln!(config_file, "{init_config}")?;
+
+    eprintln!(
+        "\n\u{2713} Added to:\n  {}\n  {}",
+        env.display(),
+        config.display()
+    );
+    eprintln!(
+        "  {}\n  {}",
+        reload_hint(shell, &env),
+        reload_hint(shell, &config)
+    );
 
     Ok(())
 }
