@@ -5,13 +5,13 @@ use std::{
 
 use crate::{
     alias::AliasEntry,
-    shell::{has_template_args, quote_cmd, Shell},
+    shell::{has_template_args, quote_cmd, ShellAdapter},
 };
 
 #[derive(Debug)]
 pub struct Nushell;
 
-impl Shell for Nushell {
+impl ShellAdapter for Nushell {
     fn unalias(&self, alias_name: &str) -> String {
         format!("hide {alias_name}")
     }
