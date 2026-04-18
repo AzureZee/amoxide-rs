@@ -1,8 +1,8 @@
 pub(crate) mod bash;
 mod brush;
 mod fish;
-pub(crate) mod nushell;
 mod nix;
+pub(crate) mod nushell;
 mod powershell;
 #[allow(clippy::module_inception)]
 mod shell;

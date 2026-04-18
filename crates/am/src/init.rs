@@ -1,5 +1,5 @@
 use crate::env_vars;
-use crate::shell::{ShellContext, Shell};
+use crate::shell::{Shell, ShellContext};
 use crate::subcommand::{group_by_program, SubcommandSet};
 use crate::AliasSet;
 
@@ -96,6 +96,39 @@ pub fn generate_init(
     lines.push(completions(ctx.shell));
 
     lines.join("\n")
+}
+
+/// Like [`generate_init`] but prepends force-cleanup lines for `prev_names`.
+/// Each name is unloaded using all possible shell forms before the normal init runs.
+/// Intended for testing; production code reads prev_names from env vars in `update.rs`.
+pub fn generate_force_init(
+    ctx: &ShellContext,
+    global_aliases: &AliasSet,
+    profile_aliases: &AliasSet,
+    subcommands: &SubcommandSet,
+    prev_names: &[String],
+) -> String {
+    let shell_impl = ctx
+        .shell
+        .clone()
+        .as_shell(ctx.cfg, Default::default(), Default::default());
+    let mut output = String::new();
+    for name in prev_names {
+        output.push_str(&shell_impl.force_unalias(name));
+        output.push('\n');
+    }
+    // Clear project-alias tracking so __am_hook reloads them fresh.
+    output.push_str(&shell_impl.unset_env(crate::env_vars::AM_PROJECT_ALIASES));
+    output.push('\n');
+    output.push_str(&shell_impl.unset_env(crate::env_vars::AM_PROJECT_PATH));
+    output.push('\n');
+    output.push_str(&generate_init(
+        ctx,
+        global_aliases,
+        profile_aliases,
+        subcommands,
+    ));
+    output
 }
 
 /// Generate shell code to reload all aliases (global + profile) after a mutation.

@@ -34,7 +34,7 @@ pub enum Message {
         new_command: String,
         raw: bool,
     },
-    InitShell(Shell),
+    InitShell(Shell, bool),
     Hook(Shell, bool),
     Reload(Shell),
 
