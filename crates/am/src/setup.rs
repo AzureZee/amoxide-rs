@@ -2,7 +2,7 @@ use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
 use crate::prompt::{ask_user, Answer};
-use crate::shell::nushell::nushell_config;
+use crate::shell::nushell::{NuConfig, NuProfile};
 use crate::shell::Shell;
 
 /// Ask PowerShell for its $PROFILE path by shelling out.
@@ -26,39 +26,42 @@ pub fn detect_powershell_profile() -> Option<PathBuf> {
 }
 
 /// Returns the profile file path and the init line for the given shell.
-fn shell_config(shell: &Shell) -> (PathBuf, &'static str) {
+fn shell_config(shell: &Shell) -> ShellConfig<'_> {
     match shell {
         Shell::Bash => {
             let home = crate::dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-            (home.join(".bashrc"), r#"eval "$(am init bash)""#)
+            ShellConfig::Normal(home.join(".bashrc"), r#"eval "$(am init bash)""#)
         }
         Shell::Brush => {
             let home = crate::dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-            (home.join(".brushrc"), r#"eval "$(am init brush)""#)
+            ShellConfig::Normal(home.join(".brushrc"), r#"eval "$(am init brush)""#)
         }
         Shell::Fish => {
             let mut path = dirs_lite::config_dir().unwrap_or_else(|| PathBuf::from(".config"));
             path.push("fish/config.fish");
-            (path, "am init fish | source")
+            ShellConfig::Normal(path, "am init fish | source")
         }
         Shell::Zsh => {
             let home = crate::dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-            (home.join(".zshrc"), r#"eval "$(am init zsh)""#)
+            ShellConfig::Normal(home.join(".zshrc"), r#"eval "$(am init zsh)""#)
         }
         Shell::Powershell => {
             let path = detect_powershell_profile().unwrap_or_else(|| {
                 let home = crate::dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
                 home.join("Documents/WindowsPowerShell/Microsoft.PowerShell_profile.ps1")
             });
-            (
+            ShellConfig::Normal(
                 path,
                 "(am init powershell) -join \"`n\" | Invoke-Expression",
             )
         }
-        Shell::Nushell => {
-            unreachable!()
-        }
+        Shell::Nushell => ShellConfig::Nushell(NuProfile::new()),
     }
+}
+
+enum ShellConfig<'a> {
+    Normal(PathBuf, &'a str),
+    Nushell(NuProfile<'a>),
 }
 
 /// Returns how to reload the shell after setup.
@@ -80,17 +83,26 @@ fn reload_hint(shell: &Shell, profile_path: &std::path::Path) -> String {
 /// Run the interactive setup for the given shell.
 pub fn run_setup(shell: &Shell) -> anyhow::Result<()> {
     let reader = &mut std::io::stdin().lock();
-    if shell == &Shell::Nushell {
-        let (env, config) = nushell_config();
-        run_setup_nushell(shell, env, config, reader)
-    } else {
-        let (profile_path, init_line) = shell_config(shell);
-        run_setup_inner(shell, &profile_path, init_line, reader)
+    let shell_config = shell_config(shell);
+    run_setup_inner(shell, shell_config, reader)
+}
+fn run_setup_inner(
+    shell: &Shell,
+    shell_config: ShellConfig,
+    reader: &mut dyn BufRead,
+) -> anyhow::Result<()> {
+    match shell_config {
+        ShellConfig::Normal(profile_path, init_line) => {
+            setup_normal(shell, &profile_path, init_line, reader)
+        }
+        ShellConfig::Nushell(NuProfile { env, config }) => {
+            setup_nushell(shell, env, config, reader)
+        }
     }
 }
 
 /// Core setup logic, testable with custom path and reader.
-fn run_setup_inner(
+fn setup_normal(
     shell: &Shell,
     profile_path: &std::path::Path,
     init_line: &str,
@@ -156,22 +168,26 @@ fn run_setup_inner(
     Ok(())
 }
 
-fn run_setup_nushell(
+fn setup_nushell(
     shell: &Shell,
-    env: crate::shell::nushell::NuEnvPath,
-    config: crate::shell::nushell::NuConfigPath,
+    env: NuConfig,
+    config: NuConfig,
     reader: &mut dyn BufRead,
 ) -> anyhow::Result<()> {
-    let init_env = "am init nushell | save -f $\"($nu.cache-dir)/amoxide.nu\"";
-    let init_config = "source $\"($nu.cache-dir)/amoxide.nu\"";
+    let NuConfig(env_path, init_env) = env;
+    let NuConfig(config_path, init_config) = config;
     eprintln!("Detected shell: {shell}");
-    eprintln!("Profile path:\n{}\n{}", env.display(), config.display());
+    eprintln!(
+        "Profile path:\n{}\n{}",
+        env_path.display(),
+        config_path.display()
+    );
 
     // Check if file exists
-    let file_exists = config.exists() && env.exists();
+    let file_exists = config_path.exists() && env_path.exists();
     let already_configured = if file_exists {
-        let env_content = std::fs::read_to_string(&env)?;
-        let config_content = std::fs::read_to_string(&config)?;
+        let env_content = std::fs::read_to_string(&env_path)?;
+        let config_content = std::fs::read_to_string(&config_path)?;
         env_content.contains(init_env) && config_content.contains(init_config)
     } else {
         false
@@ -189,17 +205,20 @@ fn run_setup_nushell(
             return Ok(());
         }
         // Create parent directories
-        if let Some(parent) = config.parent() {
+        if let Some(parent) = config_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
     }
 
-    eprintln!("The following line will be added to {}:\n", env.display());
+    eprintln!(
+        "The following line will be added to {}:\n",
+        env_path.display()
+    );
     eprintln!("  {init_env}\n");
 
     eprintln!(
         "The following line will be added to {}:\n",
-        config.display()
+        config_path.display()
     );
     eprintln!("  {init_config}\n");
 
@@ -210,13 +229,13 @@ fn run_setup_nushell(
 
     // Append init line
     let mut open_options = std::fs::OpenOptions::new();
-    let mut config_file = open_options.create(true).append(true).open(&config)?;
-    let mut env_file = open_options.create(true).append(true).open(&env)?;
+    let mut config_file = open_options.create(true).append(true).open(&config_path)?;
+    let mut env_file = open_options.create(true).append(true).open(&env_path)?;
 
     // Add a newline before our line if the file isn't empty and doesn't end with one
     if file_exists {
-        let env_content = std::fs::read_to_string(&env)?;
-        let config_content = std::fs::read_to_string(&config)?;
+        let env_content = std::fs::read_to_string(&env_path)?;
+        let config_content = std::fs::read_to_string(&config_path)?;
         if !env_content.is_empty() && !env_content.ends_with('\n') {
             writeln!(env_file)?;
         }
@@ -229,13 +248,13 @@ fn run_setup_nushell(
 
     eprintln!(
         "\n\u{2713} Added to:\n  {}\n  {}",
-        env.display(),
-        config.display()
+        env_path.display(),
+        config_path.display()
     );
     eprintln!(
         "  {}\n  {}",
-        reload_hint(shell, &env),
-        reload_hint(shell, &config)
+        reload_hint(shell, &env_path),
+        reload_hint(shell, &config_path)
     );
 
     Ok(())
@@ -256,7 +275,7 @@ mod tests {
         std::fs::write(&profile, "# existing config\n").unwrap();
 
         let mut reader = Cursor::new(input.to_vec());
-        run_setup_inner(&Shell::Zsh, &profile, INIT_LINE, &mut reader).unwrap();
+        setup_normal(&Shell::Zsh, &profile, INIT_LINE, &mut reader).unwrap();
 
         std::fs::read_to_string(&profile).unwrap()
     }
@@ -299,7 +318,7 @@ mod tests {
 
         let init_line = r#"eval "$(am init bash)""#;
         let mut reader = Cursor::new(b"y\n".to_vec());
-        run_setup_inner(&Shell::Bash, &profile, init_line, &mut reader).unwrap();
+        setup_normal(&Shell::Bash, &profile, init_line, &mut reader).unwrap();
 
         let content = std::fs::read_to_string(&profile).unwrap();
         assert!(content.contains("am init bash"), "got: {content}");
@@ -312,7 +331,7 @@ mod tests {
         let profile = dir.path().join("subdir/.zshrc");
 
         let mut reader = Cursor::new(b"y\n");
-        run_setup_inner(&Shell::Zsh, &profile, INIT_LINE, &mut reader).unwrap();
+        setup_normal(&Shell::Zsh, &profile, INIT_LINE, &mut reader).unwrap();
 
         if profile.exists() {
             let content = std::fs::read_to_string(&profile).unwrap();

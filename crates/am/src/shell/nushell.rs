@@ -1,7 +1,4 @@
-use std::{
-    ops::Deref,
-    path::{Path, PathBuf},
-};
+use std::path::PathBuf;
 
 use crate::{
     alias::AliasEntry,
@@ -46,6 +43,28 @@ impl ShellAdapter for Nushell {
     }
 }
 
+pub struct NuConfig<'a>(pub PathBuf, pub &'a str);
+
+pub struct NuProfile<'a> {
+    pub env: NuConfig<'a>,
+    pub config: NuConfig<'a>,
+}
+
+impl<'a> NuProfile<'a> {
+    pub fn new() -> Self {
+        let config_dir = nushell_config_dir();
+        let env_path = config_dir.join("env.nu");
+        let config_path = config_dir.join("config.nu");
+
+        let init_env = "am init nushell | save -f $\"($nu.cache-dir)/amoxide.nu\"";
+        let init_config = "source $\"($nu.cache-dir)/amoxide.nu\"";
+
+        let env = NuConfig(env_path, init_env);
+        let config = NuConfig(config_path, init_config);
+        Self { env, config }
+    }
+}
+
 fn nushell_config_dir() -> PathBuf {
     let home = crate::dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
     #[cfg(target_os = "windows")]
@@ -55,42 +74,4 @@ fn nushell_config_dir() -> PathBuf {
     #[cfg(target_os = "macos")]
     let config_dir = home.join("Library/Application Support/nushell");
     config_dir
-}
-
-pub fn nushell_config() -> (NuEnvPath, NuConfigPath) {
-    let config_dir = nushell_config_dir();
-    let config_path = config_dir.join("config.nu");
-    let env_path = config_dir.join("env.nu");
-    (NuEnvPath(env_path), NuConfigPath(config_path))
-}
-
-pub struct NuEnvPath(PathBuf);
-
-pub struct NuConfigPath(PathBuf);
-
-impl AsRef<Path> for NuEnvPath {
-    fn as_ref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Deref for NuEnvPath {
-    type Target = PathBuf;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl AsRef<Path> for NuConfigPath {
-    fn as_ref(&self) -> &Path {
-        &self.0
-    }
-}
-impl Deref for NuConfigPath {
-    type Target = PathBuf;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
 }
